@@ -201,3 +201,16 @@ def test_ping_once_async_offloads_to_thread(monkeypatch):
 
     assert result.ok is True
     assert result.rtt == pytest.approx(0.02)
+
+
+def test_src_ip_is_passed_to_socket_bind_address(monkeypatch):
+    fake = _FakeICMPv4Socket(reply=_FakeReply(type_=0, code=0, source="1.1.1.1"))
+    captured: dict = {}
+
+    def _factory(*args, **kwargs):
+        captured.update(kwargs)
+        return fake
+
+    monkeypatch.setattr(linux_module, "ICMPv4Socket", _factory)
+    ping_once("1.1.1.1", _config(src_ip="192.0.2.10"))
+    assert captured["address"] == "192.0.2.10"

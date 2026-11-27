@@ -86,6 +86,24 @@ _iphlpapi.IcmpSendEcho.argtypes = [
 ]
 _iphlpapi.IcmpSendEcho.restype = ctypes.c_uint32
 
+# 送信元アドレスを指定する場合に使う(2026-11-27追加、policy_check probe向け)。
+# Event/ApcRoutine/ApcContext にNULLを渡すと同期呼び出しになる。
+_iphlpapi.IcmpSendEcho2Ex.argtypes = [
+    ctypes.c_void_p,  # IcmpHandle
+    ctypes.c_void_p,  # Event (NULL)
+    ctypes.c_void_p,  # ApcRoutine (NULL)
+    ctypes.c_void_p,  # ApcContext (NULL)
+    ctypes.c_uint32,  # SourceAddress (IPAddr)
+    ctypes.c_uint32,  # DestinationAddress (IPAddr)
+    ctypes.c_void_p,  # RequestData
+    ctypes.c_uint16,  # RequestSize
+    ctypes.POINTER(IPOptionInformation),  # RequestOptions
+    ctypes.c_void_p,  # ReplyBuffer
+    ctypes.c_uint32,  # ReplySize
+    ctypes.c_uint32,  # Timeout
+]
+_iphlpapi.IcmpSendEcho2Ex.restype = ctypes.c_uint32
+
 _ws2_32.inet_addr.argtypes = [ctypes.c_char_p]
 _ws2_32.inet_addr.restype = ctypes.c_uint32
 
@@ -106,6 +124,9 @@ class WindowsPingConfig:
     timeout_ms: int
     data_size: int
     df: bool
+    # 送信元IPv4アドレス。指定時は IcmpSendEcho2Ex で送信元を固定する
+    # (複数NIC環境で、特定NICのアドレスから送信したい場合に使う)。
+    src_ip: str | None = None
 
 
 def _open_handle() -> int:
@@ -153,29 +174,66 @@ def ping_once(dst_ip: str, config: WindowsPingConfig) -> PingResult:
         reply_size = ctypes.sizeof(IcmpEchoReply) + len(request_data) + 8
         reply_buffer = ctypes.create_string_buffer(reply_size)
 
+        src_addr: int | None = None
+        if config.src_ip:
+            src_addr = _ws2_32.inet_addr(config.src_ip.encode("ascii"))
+            if src_addr == INADDR_NONE:
+                return PingResult(
+                    ok=False,
+                    rtt=None,
+                    icmp_type=TYPE_UNKNOWN_ERROR,
+                    icmp_code=CODE_NONE,
+                    reply_from=None,
+                    message=f"inet_addr failed for source {config.src_ip!r} (不正なIPv4アドレス文字列)",
+                )
+
         start = time.monotonic()
-        ret = _iphlpapi.IcmpSendEcho(
-            handle,
-            dest_addr,
-            request_data,
-            len(request_data),
-            ctypes.byref(options),
-            reply_buffer,
-            reply_size,
-            config.timeout_ms,
-        )
+        if src_addr is None:
+            api_name = "IcmpSendEcho"
+            ret = _iphlpapi.IcmpSendEcho(
+                handle,
+                dest_addr,
+                request_data,
+                len(request_data),
+                ctypes.byref(options),
+                reply_buffer,
+                reply_size,
+                config.timeout_ms,
+            )
+        else:
+            api_name = "IcmpSendEcho2Ex"
+            ret = _iphlpapi.IcmpSendEcho2Ex(
+                handle,
+                None,
+                None,
+                None,
+                src_addr,
+                dest_addr,
+                request_data,
+                len(request_data),
+                ctypes.byref(options),
+                reply_buffer,
+                reply_size,
+                config.timeout_ms,
+            )
         elapsed_fallback = time.monotonic() - start
 
         if ret == 0:
-            # 送信自体が失敗 (ルートなし等)。実ICMP応答は無いため疑似type/codeを使う。
+            # 送信自体が失敗 (ルートなし、送信元アドレスが自ホストに無い等)、またはタイムアウト。
+            # 実ICMP応答は無いため疑似type/codeを使う。
             last_error = _kernel32.GetLastError()
+            if last_error == IP_STATUS_REQ_TIMED_OUT:
+                return PingResult(
+                    ok=False, rtt=None, icmp_type=TYPE_NO_REPLY, icmp_code=CODE_NONE, reply_from=None,
+                    message="timeout",
+                )
             return PingResult(
                 ok=False,
                 rtt=None,
                 icmp_type=TYPE_UNKNOWN_ERROR,
                 icmp_code=CODE_NONE,
                 reply_from=None,
-                message=f"IcmpSendEcho failed (GetLastError={last_error})",
+                message=f"{api_name} failed (GetLastError={last_error})",
             )
 
         reply = ctypes.cast(reply_buffer, ctypes.POINTER(IcmpEchoReply)).contents

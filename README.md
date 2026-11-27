@@ -124,6 +124,13 @@ if result.ok:
     print(f"RTT={result.rtt*1000:.1f}ms")
 else:
     print("NG:", result.icmp_type, result.icmp_code, result.message)
+
+# 送信元アドレスを固定する(2026-11-27追加。Windows: IcmpSendEcho2Ex / Linux: ソケットをbind)
+result = asyncio.run(ping_async("192.0.2.53", ttl=64, timeout=1.0, data_size=32, df=False, src_ip="192.0.2.10"))
+
+# 同期版(イベントループを使わない呼び出し元向け)
+from common.ping import ping
+result = ping("192.0.2.53", timeout=1.0, src_ip="192.0.2.10")
 ```
 
 ```python

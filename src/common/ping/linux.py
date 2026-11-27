@@ -73,6 +73,8 @@ class LinuxPingConfig:
     data_size: int
     df: bool
     privileged: bool = False
+    # 送信元IPv4アドレス。指定時はICMPソケットをこのアドレスにbindする。
+    src_ip: str | None = None
 
 
 def _apply_df(raw_sock: socket.socket, df: bool) -> None:
@@ -98,7 +100,7 @@ def ping_once(dst_ip: str, config: LinuxPingConfig) -> PingResult:
     (Windows実装 `common.ping.windows.ping_once` と対になる構成)。
     """
     try:
-        icmp_sock = ICMPv4Socket(privileged=config.privileged)
+        icmp_sock = ICMPv4Socket(address=config.src_ip, privileged=config.privileged)
     except SocketPermissionError as exc:
         return PingResult(
             ok=False,
